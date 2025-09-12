@@ -32,16 +32,16 @@
 pub extern crate bip39;
 pub extern crate bitcoin;
 
-use std::default::Default;
 use std::fmt;
 
 use bitcoin::hashes::{hmac, sha512, Hash, HashEngine};
 use bitcoin::secp256k1::{self, Secp256k1, SecretKey};
-use bitcoin::util::bip32;
-use bitcoin::util::bip32::ChildNumber;
-use bitcoin::util::bip32::DerivationPath;
-use bitcoin::util::bip32::ExtendedPrivKey;
-use bitcoin::util::key::PrivateKey;
+use bitcoin::bip32;
+use bitcoin::bip32::ChainCode;
+use bitcoin::bip32::ChildNumber;
+use bitcoin::bip32::DerivationPath;
+use bitcoin::bip32::Xpriv;
+use bitcoin::PrivateKey;
 
 #[cfg(feature = "mnemonic")]
 use bip39::Language;
@@ -57,11 +57,13 @@ pub enum Error {
     InvalidLength(u32),
     /// Wrong number of words for mnemonic
     InvalidWordCount(u32),
+    /// A BIP-32 error.
+    Bip32(bip32::Error),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match *self {
+        match self {
             Error::InvalidIndex(index) => write!(
                 f,
                 "invalid index for derivation, should be less than 0x80000000: {}",
@@ -77,6 +79,7 @@ impl fmt::Display for Error {
                 "invalid number of words for mnemonic: {}. Should be 12, 18 or 24",
                 word_count,
             ),
+            Error::Bip32(e) => write!(f, "key derivation failed: {}", e),
         }
     }
 }
@@ -95,18 +98,20 @@ impl fmt::Debug for Error {
 /// Derivation path should start *after* initial bip85 index (`83696968'`)
 /// For example, to get entropy for WIF private key (app_no `2`) with index `1`
 /// use `DerivationPath::from_str("m/2'/0'")`.
-pub fn derive<C: secp256k1::Signing, P: AsRef<[ChildNumber]>>(
+pub fn derive<C: secp256k1::Signing>(
     secp: &Secp256k1<C>,
-    root: &ExtendedPrivKey,
-    path: &P,
-) -> Result<Vec<u8>, Error> {
+    root: &Xpriv,
+    path: impl AsRef<[ChildNumber]>,
+) -> Result<[u8; 64], Error> {
     const BIP85_CHILD_NUMBER: ChildNumber = ChildNumber::Hardened { index: 83696968 };
-    let bip85_root = root.ckd_priv(secp, BIP85_CHILD_NUMBER).unwrap();
+
+    let bip85_root = root.derive_priv(secp, &[BIP85_CHILD_NUMBER])
+        .map_err(Error::Bip32)?;
     let derived = bip85_root.derive_priv(secp, &path).unwrap();
     let mut h = hmac::HmacEngine::<sha512::Hash>::new("bip-entropy-from-k".as_bytes());
-    h.input(&derived.private_key.to_bytes());
-    let data = hmac::Hmac::from_engine(h).into_inner();
-    Ok(data.to_vec())
+    h.input(&derived.private_key.secret_bytes());
+    let data = hmac::Hmac::from_engine(h).to_byte_array();
+    Ok(data)
 }
 
 /// Derive Bitcoin Private Key from the root key
@@ -117,7 +122,7 @@ pub fn derive<C: secp256k1::Signing, P: AsRef<[ChildNumber]>>(
 /// `index` can be any number lower than `0x80000000`
 pub fn to_wif<C: secp256k1::Signing>(
     secp: &Secp256k1<C>,
-    root: &ExtendedPrivKey,
+    root: &Xpriv,
     index: u32,
 ) -> Result<PrivateKey, Error> {
     const BIP85_WIF_INDEX: ChildNumber = ChildNumber::Hardened { index: 2 };
@@ -132,7 +137,7 @@ pub fn to_wif<C: secp256k1::Signing>(
     Ok(PrivateKey {
         compressed: true,
         network: root.network,
-        key: SecretKey::from_slice(&data[0..32]).unwrap(),
+        inner: SecretKey::from_slice(&data[0..32]).unwrap(),
     })
 }
 
@@ -143,9 +148,9 @@ pub fn to_wif<C: secp256k1::Signing>(
 /// `index` can be any number lower than `0x80000000`
 pub fn to_xprv<C: secp256k1::Signing>(
     secp: &Secp256k1<C>,
-    root: &ExtendedPrivKey,
+    root: &Xpriv,
     index: u32,
-) -> Result<ExtendedPrivKey, Error> {
+) -> Result<Xpriv, Error> {
     const BIP85_BIP32_INDEX: ChildNumber = ChildNumber::Hardened { index: 32 };
     if index >= 0x80000000 {
         return Err(Error::InvalidIndex(index));
@@ -155,17 +160,15 @@ pub fn to_xprv<C: secp256k1::Signing>(
         ChildNumber::from_hardened_idx(index).unwrap(),
     ]);
     let data = derive(secp, root, &path)?;
-    Ok(ExtendedPrivKey {
+    let mut chain_code = [0; 32];
+    chain_code.copy_from_slice(&data[..32]);
+    Ok(Xpriv {
         network: root.network,
         depth: 0,
         parent_fingerprint: Default::default(),
         child_number: ChildNumber::Normal { index: 0 },
-        private_key: PrivateKey {
-            compressed: true,
-            network: root.network,
-            key: SecretKey::from_slice(&data[32..]).unwrap(),
-        },
-        chain_code: bip32::ChainCode::from(&data[..32]),
+        private_key: SecretKey::from_slice(&data[32..]).unwrap(),
+        chain_code: ChainCode::from(chain_code),
     })
 }
 
@@ -176,7 +179,7 @@ pub fn to_xprv<C: secp256k1::Signing>(
 /// See [specs](https://github.com/bitcoin/bips/blob/master/bip-0085.mediawiki#hex) for more info.
 pub fn to_hex<C: secp256k1::Signing>(
     secp: &Secp256k1<C>,
-    root: &ExtendedPrivKey,
+    root: &Xpriv,
     length: u32,
     index: u32,
 ) -> Result<Vec<u8>, Error> {
@@ -205,7 +208,7 @@ pub fn to_hex<C: secp256k1::Signing>(
 /// `word_count` can be 12, 18 or 24, `index` - anything lower than `0x80000000`
 pub fn to_mnemonic_in<C: secp256k1::Signing>(
     secp: &Secp256k1<C>,
-    root: &ExtendedPrivKey,
+    root: &Xpriv,
     lang: Language,
     word_count: u32,
     index: u32,
@@ -257,7 +260,7 @@ pub fn to_mnemonic_in<C: secp256k1::Signing>(
 #[cfg(feature = "mnemonic")]
 pub fn to_mnemonic<C: secp256k1::Signing>(
     secp: &Secp256k1<C>,
-    root: &ExtendedPrivKey,
+    root: &Xpriv,
     word_count: u32,
     index: u32,
 ) -> Result<Mnemonic, Error> {
@@ -269,14 +272,14 @@ mod tests {
     use super::*;
 
     use bitcoin::secp256k1::Secp256k1;
-    use bitcoin::util::bip32::{DerivationPath, ExtendedPrivKey};
-    use bitcoin::util::key::PrivateKey;
+    use bitcoin::bip32::{DerivationPath, Xpriv};
+    use bitcoin::key::PrivateKey;
     use std::str::FromStr;
 
     // test vectors from https://github.com/bitcoin/bips/blob/master/bip-0085.mediawiki
     #[test]
     fn test_raw() {
-        let root = ExtendedPrivKey::from_str(
+        let root = Xpriv::from_str(
             "xprv9s21ZrQH143K2LBWUUQRFXhucrQqBpKdRRxNVq2zBqsx8HVqFk2uYo8kmbaL\
              LHRdqtQpUm98uKfu3vca1LqdGhUtyoFnCNkfmXRyPXLjbKb",
         )
@@ -308,7 +311,7 @@ mod tests {
 
     #[test]
     fn test_priv() {
-        let root = ExtendedPrivKey::from_str(
+        let root = Xpriv::from_str(
             "xprv9s21ZrQH143K2LBWUUQRFXhucrQqBpKdRRxNVq2zBqsx8HVqFk2uYo8kmbaL\
              LHRdqtQpUm98uKfu3vca1LqdGhUtyoFnCNkfmXRyPXLjbKb",
         )
@@ -327,7 +330,7 @@ mod tests {
 
     #[test]
     fn test_xprv() {
-        let root = ExtendedPrivKey::from_str(
+        let root = Xpriv::from_str(
             "xprv9s21ZrQH143K2LBWUUQRFXhucrQqBpKdRRxNVq2zBqsx8HVqFk2uYo8kmbaL\
              LHRdqtQpUm98uKfu3vca1LqdGhUtyoFnCNkfmXRyPXLjbKb",
         )
@@ -335,7 +338,7 @@ mod tests {
         let secp = Secp256k1::new();
 
         let derived = to_xprv(&secp, &root, 0).unwrap();
-        let expected = ExtendedPrivKey::from_str(
+        let expected = Xpriv::from_str(
             "xprv9s21ZrQH143K2srSbCSg4m4kLvPMzcWydgmKEnMmoZUurYuBuYG46c6P71UG\
              XMzmriLzCCBvKQWBUv3vPB3m1SATMhp3uEjXHJ42jFg7myX",
         )
@@ -346,7 +349,7 @@ mod tests {
 
     #[test]
     fn test_hex() {
-        let root = ExtendedPrivKey::from_str(
+        let root = Xpriv::from_str(
             "xprv9s21ZrQH143K2LBWUUQRFXhucrQqBpKdRRxNVq2zBqsx8HVqFk2uYo8kmbaL\
              LHRdqtQpUm98uKfu3vca1LqdGhUtyoFnCNkfmXRyPXLjbKb",
         )
@@ -376,7 +379,7 @@ mod tests {
     #[cfg(feature = "mnemonic")]
     #[test]
     fn test_mnemonic() {
-        let root = ExtendedPrivKey::from_str(
+        let root = Xpriv::from_str(
             "xprv9s21ZrQH143K2LBWUUQRFXhucrQqBpKdRRxNVq2zBqsx8HVqFk2uYo8kmbaL\
              LHRdqtQpUm98uKfu3vca1LqdGhUtyoFnCNkfmXRyPXLjbKb",
         )
