@@ -33,9 +33,21 @@ all-languages = [
     "spanish"
 ]
 
+pgp = ["rand", "rand_core", "rsa", "sha3"]
+
 [dependencies]
+digest = "0.10"
 bitcoin = "0.32.7"
 bip39 = { version = "2.2.0", optional = true }
+# Note: 0.9 is the latest but the rsa crate is still on the older versison:
+#
+# - See: <https://github.com/rpgp/rpgp/issues/458>.
+#
+# Once done, update these dependencies.
+rand = { version = "0.8", optional = true }
+rand_core = { version = "0.6", optional = true }
+rsa = { version = "0.9", optional = true }
+sha3 = { version = "0.10", optional = true }
 
 [[example]]
 name = "mnemonic"

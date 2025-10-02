@@ -49,7 +49,7 @@ use bip39::Language;
 use bip39::Mnemonic;
 
 /// A BIP85 error.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub enum Error {
     /// Hardened index is provided, but only non-hardened indexes are allowed
     InvalidIndex(u32),
@@ -57,8 +57,26 @@ pub enum Error {
     InvalidLength(u32),
     /// Wrong number of words for mnemonic
     InvalidWordCount(u32),
+    /// Wrong number of bits for RSA PGP.
+    InvalidBits(u32),
     /// A BIP-32 error.
     Bip32(bip32::Error),
+    /// A RSA error.
+    #[cfg(feature = "pgp")]
+    Rsa(rsa::Error),
+}
+
+impl From<bip32::Error> for Error {
+    fn from(e: bip32::Error) -> Self {
+        Self::Bip32(e)
+    }
+}
+
+#[cfg(feature = "pgp")]
+impl From<rsa::Error> for Error {
+    fn from(e: rsa::Error) -> Self {
+        Self::Rsa(e)
+    }
 }
 
 impl fmt::Display for Error {
@@ -79,10 +97,16 @@ impl fmt::Display for Error {
                 "invalid number of words for mnemonic: {}. Should be 12, 18 or 24",
                 word_count,
             ),
+            Error::InvalidBits(word_count) => {
+                write!(f, "invalid number of bits for RSA PGP key: {}.", word_count,)
+            }
             Error::Bip32(e) => write!(f, "key derivation failed: {}", e),
+            #[cfg(feature = "pgp")]
+            Error::Rsa(e) => write!(f, "RSA key generation failed: {}", e),
         }
     }
 }
+
 impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         fmt::Display::fmt(self, f)
@@ -265,6 +289,69 @@ pub fn to_mnemonic<C: secp256k1::Signing>(
     index: u32,
 ) -> Result<Mnemonic, Error> {
     to_mnemonic_in(secp, root, Language::English, word_count, index)
+}
+
+/// Derived RSA PGP secret keys.
+#[cfg(feature = "pgp")]
+#[derive(Debug)]
+pub struct RsaPgpPrivateKeys {
+    /// Primary key.
+    pub primary: rsa::RsaPrivateKey,
+    /// Encryption subkey.
+    pub encryption: rsa::RsaPrivateKey,
+    /// Authentication subkey.
+    pub authentication: rsa::RsaPrivateKey,
+    /// Signature subkey.
+    pub signature: rsa::RsaPrivateKey,
+}
+
+/// Derive a RSA PGP secret keys.
+#[cfg(feature = "pgp")]
+pub fn to_rsa_pgp<C: secp256k1::Signing>(
+    secp: &Secp256k1<C>,
+    root: &Xpriv,
+    bits: u32,
+    index: u32,
+) -> Result<RsaPgpPrivateKeys, Error> {
+    use {self::drng::Drng, rsa::RsaPrivateKey};
+
+    const BIP85_RSA_PGP_INDEX: ChildNumber = ChildNumber::Hardened { index: 828365 };
+
+    // Don't use 1024 bits, it is considered insecure.
+    if bits != 1024 || bits != 2048 || bits != 3072 || bits != 4096 || bits != 8192 {
+        return Err(Error::InvalidBits(index));
+    }
+
+    if index >= 0x80000000 {
+        return Err(Error::InvalidIndex(index));
+    }
+
+    let primary_path = DerivationPath::from(vec![
+        BIP85_RSA_PGP_INDEX,
+        ChildNumber::Hardened { index: bits },
+        ChildNumber::Hardened { index },
+    ]);
+
+    let encryption_path = primary_path.extend(&[ChildNumber::Hardened { index: 0 }]);
+    let authentication_path = primary_path.extend(&[ChildNumber::Hardened { index: 1 }]);
+    let signature_path = primary_path.extend(&[ChildNumber::Hardened { index: 2 }]);
+
+    let mut primary_drng = Drng::new(&derive(secp, root, &primary_path)?);
+    let mut encryption_drng = Drng::new(&derive(secp, root, &encryption_path)?);
+    let mut authentication_drng = Drng::new(&derive(secp, root, &authentication_path)?);
+    let mut signature_drng = Drng::new(&derive(secp, root, &signature_path)?);
+
+    let primary = RsaPrivateKey::new(&mut primary_drng, bits as usize)?;
+    let encryption = RsaPrivateKey::new(&mut encryption_drng, bits as usize)?;
+    let authentication = RsaPrivateKey::new(&mut authentication_drng, bits as usize)?;
+    let signature = RsaPrivateKey::new(&mut signature_drng, bits as usize)?;
+
+    Ok(RsaPgpPrivateKeys {
+        primary,
+        encryption,
+        authentication,
+        signature,
+    })
 }
 
 #[cfg(test)]
