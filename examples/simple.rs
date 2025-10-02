@@ -2,8 +2,8 @@ extern crate bip85;
 
 use std::str::FromStr;
 
-use bitcoin::secp256k1::Secp256k1;
 use bitcoin::bip32::Xpriv;
+use bitcoin::secp256k1::Secp256k1;
 
 fn main() {
     let root = Xpriv::from_str(

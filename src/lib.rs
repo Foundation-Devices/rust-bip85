@@ -4,7 +4,7 @@
 
 //! # BIP-85 deterministic entropy generation
 //!
-//! Derives entropy from the extended private key according to
+//! Derives entropy from an extended private key according to
 //! [BIP-85](https://github.com/bitcoin/bips/blob/master/bip-0085.mediawiki).
 //!
 //! # Examples
@@ -17,7 +17,7 @@
 //! By default the library can derive entropy in any format specified by the standard except
 //! mnemonics. To use mnemonics enable feature "mnemonic".
 //!
-//! All bip-39 languages except english are also optional, so if you plan generating mnemonics in
+//! All BIP-39 languages except english are also optional, so if you plan generating mnemonics in
 //! japanese enable feature "japanese", and so on.
 
 #![deny(non_upper_case_globals)]
@@ -32,15 +32,18 @@
 pub extern crate bip39;
 pub extern crate bitcoin;
 
+#[cfg(feature = "pgp")]
+mod drng;
+
 use std::fmt;
 
-use bitcoin::hashes::{hmac, sha512, Hash, HashEngine};
-use bitcoin::secp256k1::{self, Secp256k1, SecretKey};
 use bitcoin::bip32;
 use bitcoin::bip32::ChainCode;
 use bitcoin::bip32::ChildNumber;
 use bitcoin::bip32::DerivationPath;
 use bitcoin::bip32::Xpriv;
+use bitcoin::hashes::{hmac, sha512, Hash, HashEngine};
+use bitcoin::secp256k1::{self, Secp256k1, SecretKey};
 use bitcoin::PrivateKey;
 
 #[cfg(feature = "mnemonic")]
@@ -129,7 +132,8 @@ pub fn derive<C: secp256k1::Signing>(
 ) -> Result<[u8; 64], Error> {
     const BIP85_CHILD_NUMBER: ChildNumber = ChildNumber::Hardened { index: 83696968 };
 
-    let bip85_root = root.derive_priv(secp, &[BIP85_CHILD_NUMBER])
+    let bip85_root = root
+        .derive_priv(secp, &[BIP85_CHILD_NUMBER])
         .map_err(Error::Bip32)?;
     let derived = bip85_root.derive_priv(secp, &path).unwrap();
     let mut h = hmac::HmacEngine::<sha512::Hash>::new("bip-entropy-from-k".as_bytes());
@@ -358,9 +362,9 @@ pub fn to_rsa_pgp<C: secp256k1::Signing>(
 mod tests {
     use super::*;
 
-    use bitcoin::secp256k1::Secp256k1;
     use bitcoin::bip32::{DerivationPath, Xpriv};
     use bitcoin::key::PrivateKey;
+    use bitcoin::secp256k1::Secp256k1;
     use std::str::FromStr;
 
     // test vectors from https://github.com/bitcoin/bips/blob/master/bip-0085.mediawiki
