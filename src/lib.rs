@@ -135,7 +135,7 @@ pub fn derive<C: secp256k1::Signing>(
     let bip85_root = root
         .derive_priv(secp, &[BIP85_CHILD_NUMBER])
         .map_err(Error::Bip32)?;
-    let derived = bip85_root.derive_priv(secp, &path).unwrap();
+    let derived = bip85_root.derive_priv(secp, &path)?;
     let mut h = hmac::HmacEngine::<sha512::Hash>::new("bip-entropy-from-k".as_bytes());
     h.input(&derived.private_key.secret_bytes());
     let data = hmac::Hmac::from_engine(h).to_byte_array();
